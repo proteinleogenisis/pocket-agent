@@ -19,6 +19,7 @@ case "$1" in
   open) xcrun devicectl device process launch --device $D --payload-url "$2" com.apple.mobilesafari 2>&1 | tail -1 ;;
   shot) "$V/pymobiledevice3" developer dvt screenshot "$2" 2>&1 | grep -iv "warn\|info" ;;
   diag) "$V/python3" "$ROOT/tools/ipad/ev.py" "${2:-pop}" "window.__diag ? window.__diag().slice(-${3:-40}) : 'old version (no diagnostics)'" 2>/dev/null ;;
+  mem) "$V/python3" "$ROOT/tools/ipad/mem.py" ;;
   ev) shift; "$V/python3" "$ROOT/tools/ipad/ev.py" "$@" 2>/dev/null ;;
   *) sed -n '2,10p' "$0" ;;
 esac

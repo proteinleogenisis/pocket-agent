@@ -382,7 +382,11 @@ async function initModelUI() {
     settings.fallbackRechecked = true; settings.brainFallback = false; settings.brainBest = false; store.saveSettings(settings);
   }
   // 2k working memory for the 1.5B brain: screen text needs the room, and it only costs ~60 MB here.
-  if (!settings.ctx4k) { settings.ctx4k = true; settings.ctx2k = true; if (!settings.brainFallback) settings.contextWindow = 4096; store.saveSettings(settings); }
+  if (!settings.ctx4k) { settings.ctx4k = true; settings.ctx2k = true; store.saveSettings(settings); }
+  // 2k working memory, measured on the 4 GB iPad (2026-12-01): the 1.5B's web process uses 1.19 GB at 2k vs 1.93 GB at
+  // 4k (WebLLM sizes its GPU work buffers by the context), and 4k got the pop-up killed. 2k still fits 2,400 characters
+  // of screen text plus a full answer.
+  if (!settings.ctx2kMem) { settings.ctx2kMem = true; settings.contextWindow = 2048; store.saveSettings(settings); }
   if (!settings.ctx2k) { settings.ctx2k = true; if (settings.contextWindow < 2048 && !settings.brainFallback) settings.contextWindow = 2048; store.saveSettings(settings); }
   // Only fall back after the 1.5B load died twice in a row: a pop-up panel closed mid-load looks the same as one crash.
   const crashed = localStorage.getItem('pa.loadingModel');
@@ -423,7 +427,7 @@ async function initModelUI() {
   } else if (!NATIVE) watchVisibility();
   const best = settings.brainFallback ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) : (modelIdFor('Pocket-Agent-1.5B', gpu.f16 !== false) || modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false));
   if (gpu.ok && !settings.brainFallback && !settings.userPickedModel && settings.modelId !== best) {
-    settings.brainBest = true; settings.contextWindow = Math.max(4096, settings.contextWindow || 0); settings.modelId = best; store.saveSettings(settings);
+    settings.brainBest = true; settings.contextWindow = 2048; settings.modelId = best; store.saveSettings(settings);
   }
   $('gpuInfo').textContent = gpu.ok
     ? `Runs on this iPad's GPU. ${settings.modelId === OWN_MODEL_15 ? 'Pocket Agent 1.5B: trained on Algebra 2, advanced English and reading comprehension.' : settings.modelId === OWN_MODEL ? 'Pocket Agent 0.5B (lighter backup).' : ''}`
@@ -807,7 +811,8 @@ async function boot() {
   $('fullBtn')?.addEventListener('click', () => { document.body.classList.toggle('full'); updateCompact(); });
   await initModelUI();
   // Warm the lightweight engines in the background on idle.
-  setTimeout(() => warmOCR(), 3000);
+  // Not in the pop-up: the Shortcut already read the screen, and the OCR engine costs memory the AI needs there.
+  if (!POP) setTimeout(() => warmOCR(), 3000);
 
   // Automated benchmark hook for development: ?bench=<model-id>
   const q = new URLSearchParams(location.search);
