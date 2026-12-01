@@ -801,8 +801,10 @@ async function boot() {
     // When an update finishes installing, switch to it right away (once), instead of on the next launch.
     const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || reloaded) return; reloaded = true;
-      const go = () => (busy ? setTimeout(go, 1000) : location.reload());
+      // The pop-up never reloads for an update (it applies next time it opens): a reload re-loads the AI in the same
+      // web process before the first copy is freed — measured 1.9 GB on the iPad, enough to get the pop-up killed.
+      if (!hadController || reloaded || POP) return; reloaded = true;
+      const go = () => (busy ? setTimeout(go, 1000) : (diag('update-reload'), llm.release?.(), location.reload()));
       go();
     });
     navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
@@ -880,7 +882,7 @@ async function handleIncoming(q) {
     try {
       const reg = await navigator.serviceWorker?.getRegistration();
       await reg?.update();
-      if (reg?.installing || reg?.waiting) { status('Updating Pocket Agent — your request runs right after…'); reg.waiting?.postMessage?.('skip'); return; }
+      if (!POP && (reg?.installing || reg?.waiting)) { status('Updating Pocket Agent — your request runs right after…'); reg.waiting?.postMessage?.('skip'); return; }
     } catch {}
     const ask = askText.slice(0, 2000);
     // First use in a new place (e.g. the Shortcuts pop-up panel has its own storage): fetch the brain now.
