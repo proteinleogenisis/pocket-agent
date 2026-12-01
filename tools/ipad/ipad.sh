@@ -7,6 +7,7 @@
 #   ipad.sh open URL       open a URL in Safari
 #   ipad.sh shot FILE.png  screenshot of the iPad
 #   ipad.sh ev pop|tab|ID 'js'   evaluate JS in a Pocket Agent page
+#   ax.py list / ax.py press "label"   read the front screen's labels (presses only work in debuggable apps, not Settings)
 #   ipad.sh diag [pop|tab] [N]   last N diagnostics events (timings/errors only, no screen text)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); V="$ROOT/.venv/bin"; D=${IPAD_UDID:-00008101-001D491A3EE9A01E}
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
