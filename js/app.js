@@ -514,7 +514,7 @@ async function loadModel(id) {
     // Old brains the app no longer offers still fill the iPad's storage (~1.3 GB seen): clear them once the AI is up.
     if (!NATIVE) setTimeout(() => pruneOldModels(), 4000);
     try { localStorage.removeItem('pa.loadingModel'); localStorage.removeItem('pa.loadCrashes'); } catch {}
-    diag('load-ok', { s: +llm.loadSeconds.toFixed(1), downloaded: sawDownload });
+    diag('load-ok', { sec: +llm.loadSeconds.toFixed(1), downloaded: sawDownload });
   } catch (e) {
     try { localStorage.removeItem('pa.loadingModel'); } catch {}
     $('modelDot').className = 'dot'; $('modelLabel').textContent = 'Model not loaded';
