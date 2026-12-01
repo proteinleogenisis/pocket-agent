@@ -169,6 +169,19 @@ async function ensureBrain() {
   while (!llm.ready && loading() && Date.now() - t0 < 300000) await new Promise((r) => setTimeout(r, 250));
 }
 
+// Private diagnostics (this iPad only, never sent anywhere, no screen text or questions): what each ⌘⇧Space pop-up and
+// tab session did — timings, load source, errors, crashes — so a failure seen on the iPad can be read back afterwards.
+const POP = /[#&]ctx=/.test(location.hash);
+export function diag(ev, d = {}) {
+  try {
+    const a = JSON.parse(localStorage.getItem('pa.diag') || '[]');
+    a.push({ t: new Date().toISOString().slice(5, 19), s: POP ? 'pop' : 'tab', ms: Math.round(performance.now()), ev, ...d });
+    localStorage.setItem('pa.diag', JSON.stringify(a.slice(-120)));
+  } catch {}
+}
+window.__paPop = POP;
+window.__diag = () => { try { return JSON.parse(localStorage.getItem('pa.diag') || '[]'); } catch { return []; } };
+
 async function send(text) {
   if (/^(stop|cancel)( that| it)?$/i.test(text.trim()) && store.pending().length) { store.setPending([]); addMsg('tool', 'Cancelled the remaining steps.', 'steps'); return; }
   text = text.trim();
@@ -178,6 +191,8 @@ async function send(text) {
   addMsg('user', text);
   setBusy(true);
   try { localStorage.setItem('pa.generating', String(Date.now())); } catch {}
+  const tAsk = performance.now(); let tFirst = 0;
+  diag('ask', { len: text.length, screen: !!screen, brain: llm.ready ? 'ready' : $('modelDot').className.includes('loading') ? 'loading' : 'off' });
   // Don't wait for the brain up front: exact math, commands and tools answer right away; anything
   // that needs the model waits for it the moment it's used.
   const loadingBrain = () => $('modelDot').className.includes('loading');
@@ -196,10 +211,11 @@ async function send(text) {
     const res = await handle({
       text, llm: brain, settings, history: popupMode && screen ? [] : history, screen: screen?.text, attachment, ui: {
         status,
-        token: (t) => { if (!live) live = addMsg('assistant', ''); renderMarkdown(live, t); live.scrollIntoView({ block: 'end' }); },
+        token: (t) => { if (!tFirst) tFirst = performance.now() - tAsk; if (!live) live = addMsg('assistant', ''); renderMarkdown(live, t); live.scrollIntoView({ block: 'end' }); },
         confirm: confirmAction,
       },
     });
+    diag('answer', { kind: res.kind, tool: res.tool, ok: res.ok, first: Math.round(tFirst), total: Math.round(performance.now() - tAsk), chars: (res.text || '').length });
     if (res.kind === 'meta') { await meta(res.meta, res.input); return; }
     if (popupMode && (res.kind === 'answer' || res.ok)) { try { localStorage.setItem('pa.popCrashes', '0'); } catch {} }
     if (res.kind === 'answer') {
@@ -216,6 +232,7 @@ async function send(text) {
       addMsg('err', res.text);
     }
   } catch (e) {
+    diag('answer-error', { msg: String(e?.message || e).slice(0, 200), total: Math.round(performance.now() - tAsk) });
     addMsg('err', `Error: ${e?.message || e}`);
   } finally {
     setBusy(false); status('');
@@ -466,6 +483,8 @@ async function loadModel(id) {
   $('modelDot').className = 'dot loading'; $('modelLabel').textContent = 'Loading…';
   $('loadProgress').hidden = false; $('loadModelBtn').disabled = true;
   try { localStorage.setItem('pa.loadingModel', id); } catch {}
+  diag('load-start', { id: id.replace(/-q4f.*$/, ''), sw: !!navigator.serviceWorker?.controller });
+  let sawDownload = false;
   // Big models come through the service worker (./models/remote/…). On a first visit — e.g. the very first
   // ⌘⇧Space pop-up — it isn't controlling the page yet, so wait for it instead of failing the download.
   if (!NATIVE && /\/models\/remote\//.test(modelRecord(id)?.model || '') && 'serviceWorker' in navigator && !navigator.serviceWorker.controller) {
@@ -481,7 +500,8 @@ async function loadModel(id) {
     await llm.load(id, {
       contextWindow: settings.contextWindow,
       onProgress: (r) => {
-        const pct = Math.round(r.progress * 100), cached = NATIVE || !/Fetching param cache|MB fetched/i.test(r.text);   // "Start to fetch params" comes first in both cases
+        const pct = Math.round(r.progress * 100), cached = NATIVE || !/Fetching param cache|MB fetched/i.test(r.text);
+        if (!cached && !sawDownload) { sawDownload = true; diag('downloading', { text: r.text.slice(0, 80) }); }   // "Start to fetch params" comes first in both cases
         const t = cached ? `Starting the AI… ${pct}%` : `Downloading the AI (one time only)… ${pct}%`;
         $('loadProgress').firstElementChild.style.width = `${pct}%`; $('loadText').textContent = t; status(cached ? t : r.text.slice(0, 90));
       },
@@ -494,11 +514,13 @@ async function loadModel(id) {
     // Old brains the app no longer offers still fill the iPad's storage (~1.3 GB seen): clear them once the AI is up.
     if (!NATIVE) setTimeout(() => pruneOldModels(), 4000);
     try { localStorage.removeItem('pa.loadingModel'); localStorage.removeItem('pa.loadCrashes'); } catch {}
+    diag('load-ok', { s: +llm.loadSeconds.toFixed(1), downloaded: sawDownload });
   } catch (e) {
     try { localStorage.removeItem('pa.loadingModel'); } catch {}
     $('modelDot').className = 'dot'; $('modelLabel').textContent = 'Model not loaded';
     await llm.unload();
     const msg = String(e?.message || e);
+    diag('load-fail', { msg: msg.slice(0, 200), step: $('loadText').textContent.slice(0, 100) });
     const lastStep = $('loadText').textContent;
     let why;
     if (/load failed|network|fetch|failed to fetch|NetworkError|timed out/i.test(msg)) {
@@ -744,6 +766,16 @@ function hardwareKeyboardFirst() {
 let genCrashed = false;
 const OOM_MSG = 'Pocket Agent ran out of memory during the last answer and reloaded. Close other heavy apps or Safari tabs (including another Pocket Agent tab) and try again.';
 async function boot() {
+  try {
+    // pa.born = when this storage was created: a recent value on every pop-up means iPadOS gave it fresh (wiped) storage.
+    if (!localStorage.getItem('pa.born')) localStorage.setItem('pa.born', new Date().toISOString().slice(0, 19));
+    const n = +(localStorage.getItem('pa.boots') || 0) + 1; localStorage.setItem('pa.boots', String(n));
+    diag('boot', { n, born: localStorage.getItem('pa.born'), sw: !!navigator.serviceWorker?.controller, crashedAnswer: !!localStorage.getItem('pa.generating'), crashedLoad: !!localStorage.getItem('pa.loadingModel'), ua: /iPad|Macintosh/.test(navigator.userAgent) ? 'ipad' : 'other', standalone: !!navigator.standalone });
+    addEventListener('pagehide', () => diag('pagehide', { busy }));
+    document.addEventListener('visibilitychange', () => diag(document.hidden ? 'hidden' : 'visible'));
+    addEventListener('error', (e) => diag('js-error', { msg: String(e.message).slice(0, 160), at: `${(e.filename || '').split('/').pop()}:${e.lineno}` }));
+    addEventListener('unhandledrejection', (e) => diag('rejection', { msg: String(e.reason?.message || e.reason).slice(0, 160) }));
+  } catch {}
   hardwareKeyboardFirst();
   bind();
   renderHistory();
