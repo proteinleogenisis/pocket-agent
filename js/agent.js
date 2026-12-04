@@ -548,9 +548,63 @@ export function solveSystem(q) {
   const show = (t) => (isInt(t) ? `${Math.round(t)}` : isInt(t * det) ? frac(Math.round(t * det), Math.round(det)) : `${Math.round(t * 1e4) / 1e4}`);
   return `${u} = ${show(x)}, ${w} = ${show(y)}. Check: both equations hold with these values.`;
 }
+// The equation inside a worded question: "If 3(2x − 5) = 4x + 9, what is the value of x?" → "3(2x-5)=4x+9".
+const eqIn = (q) => clean(q).split(/[;,]/).filter((e) => /=/.test(e) && /\d/.test(e)).map((e) => e.replace(/[?.!]+$/, ''));
 export function solveExact(q) {
   if (!/=/.test(q)) return null;
-  return solveSystem(q) || solveQuadratic(q) || solveLinear(q);
+  const r = solveSystem(q) || solveQuadratic(q) || solveLinear(q);
+  if (r) return r;
+  const eqs = eqIn(q);
+  return eqs.length === 1 ? (solveQuadratic(eqs[0]) || solveLinear(eqs[0])) : null;
+}
+// Common SAT-style forms the small model gets wrong, worked out exactly. The value comes before "Check:" so a
+// multiple-choice option can be matched by its numbers.
+const coefs = (expr, v) => {   // a, b, c of a quadratic in v (null if it isn't one)
+  const y = [0, 1, 2, 3].map((x) => evalSide(expr, { [v]: x })); if (!y.every(Number.isFinite)) return null;
+  const c = y[0], a = (y[2] - 2 * y[1] + y[0]) / 2, b = y[1] - y[0] - a;
+  return Math.abs(y[3] - (9 * a + 3 * b + c)) < 1e-6 && Math.abs(a) > 1e-12 ? { a, b, c } : null;
+};
+const nice = (x) => (isInt(x) ? `${Math.round(x)}` : isInt(x * 4) || isInt(x * 3) ? frac(Math.round(x * 12), 12) : `${Math.round(x * 1e4) / 1e4}`);
+export function solveForms(q) {
+  const t = String(q);
+  // Successive percent changes: "increased by 20%, then … decreased by 25%" → 90% of the original.
+  const steps = [...t.matchAll(/\b(increase[sd]?|rais(?:es|ed)|grows?|grew|rises?|rose|marked up|decrease[sd]?|reduc(?:es|ed)|drops?|dropped|falls?|fell|discount(?:s|ed)?|marked down|lower(?:s|ed)?)\b[^.%\d]{0,20}?(\d+(?:\.\d+)?)\s*(?:%|percent)/gi)];
+  if (steps.length >= 2 && /\bpercent|%/i.test(t) && /\b(original|initial|starting|first)\b/i.test(t)) {
+    const f = steps.reduce((acc, m) => acc * (1 + (/^(increase|rais|grow|grew|rise|rose|marked up)/i.test(m[1]) ? 1 : -1) * +m[2] / 100), 1);
+    const pct = Math.round(f * 1e6) / 1e4;
+    const how = `${steps.map((m) => m[0]).join(', then ')} multiplies it by ${Math.round(f * 1e4) / 1e4}`;
+    if (/percent of (?:the |its |their )?(?:original|initial|starting|first)/i.test(t) || !/by what percent|percent (?:increase|decrease|change)/i.test(t)) return `${pct}%. Check: ${how}.`;
+    const ch = Math.round(Math.abs(f - 1) * 1e6) / 1e4;
+    return `${ch}%. Check: ${how}, a${f >= 1 ? 'n increase' : ' decrease'} of ${ch}%.`;
+  }
+  // Minimum / maximum value of a quadratic: f(x) = 2x² − 8x + 3 → −5 at x = 2.
+  const ext = /\b(minimum|maximum|least|greatest|smallest|largest)\b[^.?]*\bvalue\b/i.exec(t);
+  if (ext) {
+    const m = /=\s*([0-9a-z+\-−*/().^²\s]*[a-z]\s*(?:\^2|²)[0-9a-z+\-−*/().^²\s]*)/i.exec(t);
+    const e = m && clean(m[1]).split(/[;,]/)[0], v = e && [...new Set(e.match(/[a-z]/gi) || [])];
+    const k = v?.length === 1 && coefs(e, v[0]);
+    if (k) { const h = -k.b / (2 * k.a), val = k.c - (k.b * k.b) / (4 * k.a); if (/\b(at what|for what|which value of|what value of)\s+[a-z]\b|\bvertex\b/i.test(t) && !/value of f|value of y|value of the function/i.test(t)) return `${v[0]} = ${nice(h)}. Check: the vertex is at ${v[0]} = −b/(2a).`; return `${nice(val)}. Check: the vertex is at ${v[0]} = ${nice(h)}, so the ${k.a > 0 ? 'minimum' : 'maximum'} is f(${nice(h)}).`; }
+  }
+  // Circle x² + y² + Dx + Ey = F: radius / center.
+  if (/\bcircle\b/i.test(t) && /\b(radius|center|diameter)\b/i.test(t)) {
+    const m = /([0-9a-z+\-−*/().^²\s]*=[0-9+\-−.\s]+)/i.exec(t.replace(/²/g, '^2'));
+    const e = m && clean(m[1]).split(/[;,]/).find((x) => /x\^2/.test(x) && /y\^2/.test(x) && /=/.test(x))?.replace(/[.?!]+$/, '');
+    if (e) {
+      const [L, R] = e.split('='); const f = (x, y) => evalSide(L, { x, y }) - evalSide(R, { x, y });
+      const F = -f(0, 0), A = (f(1, 0) + f(-1, 0) - 2 * f(0, 0)) / 2, D = (f(1, 0) - f(-1, 0)) / 2, E = (f(0, 1) - f(0, -1)) / 2;
+      if (Math.abs(A - 1) < 1e-9 && Math.abs(f(0, 1) + f(0, -1) - 2 * f(0, 0) - 2) < 1e-9) {
+        const h = -D / 2, k = -E / 2, r2 = F + h * h + k * k;
+        if (r2 > 0) {
+          const r = Math.sqrt(r2), rs = isInt(r) ? `${Math.round(r)}` : `√${nice(r2)}`;
+          if (/\bcenter\b/i.test(t) && !/\bradius\b/i.test(t)) return `(${nice(h)}, ${nice(k)}). Check: (x − h)² + (y − k)² = r².`;
+          if (/\bdiameter\b/i.test(t)) return `${isInt(2 * r) ? Math.round(2 * r) : `2√${nice(r2)}`}. Check: radius ${rs}, center (${nice(h)}, ${nice(k)}).`;
+          const sq = (v, c) => (Math.abs(c) < 1e-12 ? `${v}²` : `(${v} ${c > 0 ? '−' : '+'} ${nice(Math.abs(c))})²`);
+          return `${rs}. Check: completing the square gives ${sq('x', h)} + ${sq('y', k)} = ${nice(r2)}.`;
+        }
+      }
+    }
+  }
+  return null;
 }
 // Multiple choice: lead with the letter and the option text ("B. 12"), whatever way the model phrased it.
 export function formatChoice(ans, opts) {
@@ -565,7 +619,7 @@ export function formatChoice(ans, opts) {
   }
   return hit ? `${hit.L}. ${hit.text}` : a;
 }
-const numSet = (t) => (String(t).match(/-?\d+(?:\.\d+)?/g) || []).map(Number).sort((x, y) => x - y).join(',');
+const numSet = (t) => (String(t).replace(/[−–]/g, '-').match(/-?\d+(?:\.\d+)?/g) || []).map(Number).sort((x, y) => x - y).join(',');
 // An exact result ("x = 4. Check: …") → the option holding the same value(s), if any.
 function optionFor(result, opts) {
   const want = numSet(String(result).split(/check:/i)[0]);
@@ -574,17 +628,28 @@ function optionFor(result, opts) {
 }
 async function answerScreenQuestion(fullQ, screen, allQs, { llm, settings, ui }) {
   const { stem: q, opts } = parseChoice(fullQ);
+  const form = solveForms(q);
+  if (form) { if (!opts.length) return form; const o = optionFor(form, opts); if (o) return o; }
   if (/=/.test(q)) { const ex = solveExact(q); if (ex) { if (!opts.length) return ex; const o = optionFor(ex, opts); if (o) return o; } }
   const expr = mathFromWords(q.replace(/\?$/, ''));
   if (expr) { const r = await runTool({ tool: 'calculate', input: expr }, { settings, screen: null, ui }); if (r.ok) { if (!opts.length) return r.text; const o = optionFor(r.text, opts); if (o) return o; } }
-  const others = new Set(allQs.filter((x) => x !== fullQ).map((x) => x.split('\n')[0].toLowerCase().replace(/\?$/, '')));
-  const ctx = String(screen).split('\n').filter((l) => { const k = l.replace(/^\s*(?:q(?:uestion)?\s*)?\(?\d{1,2}[.):]\s*/i, '').trim().toLowerCase().replace(/\?$/, ''); return !others.has(k); }).join('\n');
+  const ctx = questionContext(fullQ, screen, allQs);
   const { text } = await llm.stream([
     { role: 'system', content: 'Answer the question using the text from the user\'s screen (notes, a reading, a worksheet). If the screen text contains the answer, use it. Answer ONLY what the question asks, in one short plain sentence — do not copy the whole sentence from the text if it contains other details. No lists, no markdown, no steps. For math, give the final answer with at most one short step in the same sentence.' },
     { role: 'user', content: `Screen text:\n"""\n${ctx.slice(0, 2000)}\n"""\n\nQuestion: ${fullQ}` },
   ], { temperature: 0.1, maxTokens: opts.length ? 160 : 120 });
   const ans = cleanEdit(text).replace(/\s*\n+\s*/g, ' ');
   return opts.length ? formatChoice(ans, opts) : trimCopied(ans, q, ctx);
+}
+// What the model needs besides the question: the passage/notes on the screen, without the questions and their
+// choices (each one is answered on its own). A screen of only questions (a math worksheet) sends just this question —
+// a short prompt is several times faster on the iPad (31 s → a few seconds for five questions).
+const qNorm = (l) => l.toLowerCase().replace(/^\s*(?:q(?:uestion)?\s*)?\(?\d{1,2}[.):]\s*/, '').replace(/(?:^|\s)\(?[a-h][.)](?=\s)/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+export function questionContext(fullQ, screen, allQs) {
+  const inQs = allQs.map(qNorm).join(' | ');
+  const kept = joinWrapped(screen).split('\n').filter((l) => { const k = qNorm(l); return k && !inQs.includes(k); });
+  const words = kept.join(' ').split(/\s+/).filter(Boolean).length;
+  return words >= 25 ? `${kept.join('\n')}\n${fullQ}` : fullQ;
 }
 // The model often answers by copying a whole sentence from the screen ("She hid the bike behind the garage
 // and tied a blue ribbon…"). If the answer is a copy, keep only the parts that relate to the question.
@@ -772,6 +837,7 @@ export async function handle({ text, llm, settings, history, screen, attachment 
         if (ans == null) { const r = await handle({ text: q.replace(/\n/g, ' '), llm, settings, history: [], screen: null, attachment: null, ui: { ...ui, inStep: true, token: () => {} } }); ans = String(r.text ?? r.output ?? ''); }
         ans = String(ans).trim() || '(no answer)';
         parts.push(qs.length > 1 ? `**${i + 1}. ${head}**\n${ans}` : ans);
+        if (qs.length > 1 && i < qs.length - 1) ui.token?.(`${parts.join('\n\n')}\n\n…`);   // answers appear one by one
       }
       return { kind: 'answer', text: parts.join('\n\n') };
     }

@@ -908,4 +908,5 @@ async function handleIncoming(q) {
 }
 
 // Exposed for in-browser tests only.
+window.__llm = llm;   // for on-device prompt tests (tests/qa)
 window.__pa = { send, ingestImage, ingestFile, clearScreen, get attachment() { return attachment; }, confirm: confirmAction, get screen() { return screen; }, warmPython };

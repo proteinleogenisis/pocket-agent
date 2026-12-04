@@ -1,6 +1,6 @@
 // Screen-question detection tests. Run: node tests/screen.test.mjs
 import assert from 'node:assert/strict';
-import { handle, screenQuestions, pickScreenQuestions, joinWrapped, solveExact, parseChoice, formatChoice } from '../js/agent.js';
+import { handle, screenQuestions, pickScreenQuestions, joinWrapped, solveExact, parseChoice, formatChoice, solveForms, questionContext } from '../js/agent.js';
 
 let pass = 0; const fails = [];
 const test = (name, fn) => { try { fn(); pass++; } catch (e) { fails.push(`${name}\n    ${String(e.message).split('\n').join('\n    ')}`); } };
@@ -236,6 +236,17 @@ test('options that start with a task verb stay options', () => {
 test('joinWrapped joins wrapped question', () => assert.equal(joinWrapped('1. Which planet is known as the Red\nPlanet?\n2. Who is it?'), '1. Which planet is known as the Red Planet?\n2. Who is it?'));
 test('solveExact quadratic', () => assert.match(solveExact('Solve x^2 - 5x + 6 = 0'), /x = 2 or x = 3/));
 test('solveExact linear', () => assert.match(solveExact('Solve 3x + 2 = 11'), /x = 3/));
+
+// SAT-style forms worked out exactly (tests/qa quiz pages): worded equations, vertex, circle, percent chains.
+test('worded linear equation', () => assert.match(solveExact('If 3(2x − 5) = 4x + 9, what is the value of x?'), /x = 12/));
+test('minimum of a quadratic', () => assert.match(solveForms('The function f is defined by f(x) = 2x² − 8x + 3. What is the minimum value of f(x)?'), /^-5\./));
+test('circle radius', () => assert.match(solveForms('A circle in the xy-plane has equation x² + y² − 6x + 10y = 2. What is the radius of the circle?'), /^6\./));
+test('percent chain', () => assert.match(solveForms("A jacket's price is increased by 20%, and then the new price is decreased by 25%. The final price is what percent of the original price?"), /^90%/));
+test('math worksheet: each question goes alone', () => {
+  const screen = 'Set A\n1. What is 2 + 2?\nA) 3   B) 4\n2. What is 3 + 3?\nA) 6   B) 7';
+  const qs = screenQuestions(screen);
+  assert.equal(questionContext(qs[0], screen, qs), qs[0]);
+});
 
 console.log(`screen tests: ${pass} passed, ${fails.length} failed`);
 if (fails.length) { console.log('\nFAILURES:\n' + fails.map((f) => '  - ' + f).join('\n')); process.exit(1); }

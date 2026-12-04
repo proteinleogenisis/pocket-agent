@@ -101,5 +101,103 @@
    "answer": "B",
    "text": "the students recorded the results."
   }
+ ],
+ "5": [
+  {
+   "n": 20,
+   "answer": "C",
+   "text": "3"
+  },
+  {
+   "n": 21,
+   "answer": "B",
+   "text": "5"
+  },
+  {
+   "n": 22,
+   "answer": "C",
+   "text": "$40"
+  },
+  {
+   "n": 23,
+   "answer": "B",
+   "text": "1"
+  },
+  {
+   "n": 24,
+   "answer": "B",
+   "text": "5"
+  }
+ ],
+ "6": [
+  {
+   "n": 25,
+   "answer": "B",
+   "text": "5"
+  },
+  {
+   "n": 26,
+   "answer": "B",
+   "text": "4"
+  },
+  {
+   "n": 27,
+   "answer": "C",
+   "text": "25"
+  },
+  {
+   "n": 28,
+   "answer": "B",
+   "text": "The mean increases, and the median stays the same."
+  },
+  {
+   "n": 29,
+   "answer": "B",
+   "text": "8/17"
+  }
+ ],
+ "7": [
+  {
+   "n": 30,
+   "answer": "B",
+   "text": "To describe the results of a traffic plan and note limits on applying it elsewhere"
+  },
+  {
+   "n": 31,
+   "answer": "B",
+   "text": "the critics' prediction about shops did not come true"
+  },
+  {
+   "n": 32,
+   "answer": "A",
+   "text": "warn"
+  },
+  {
+   "n": 33,
+   "answer": "B",
+   "text": "A city's geography affects whether a similar plan would succeed."
+  }
+ ],
+ "8": [
+  {
+   "n": 34,
+   "answer": "B",
+   "text": "has"
+  },
+  {
+   "n": 35,
+   "answer": "B",
+   "text": "Specifically"
+  },
+  {
+   "n": 36,
+   "answer": "B",
+   "text": "ballerina;"
+  },
+  {
+   "n": 37,
+   "answer": "B",
+   "text": "The five-year study followed 2,000 participants."
+  }
  ]
 }
