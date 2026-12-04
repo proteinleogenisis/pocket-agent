@@ -643,8 +643,12 @@ async function answerScreenQuestion(fullQ, screen, allQs, { llm, settings, ui, c
   const first = [{ role: 'system', content: 'Answer the question using the text from the user\'s screen (notes, a reading, a worksheet). If the screen text contains the answer, use it. Answer ONLY what the question asks, in one short plain sentence — do not copy the whole sentence from the text if it contains other details. No lists, no markdown, no steps. For math, give the final answer with at most one short step in the same sentence.' }, { role: 'user', content: screenMsg(ctx.slice(0, 2000)) }];
   const chained = (passage ? QA_CHAIN.passage : QA_CHAIN.worksheet) && chain.messages && chain.passage === passage
     && chain.messages.reduce((n, m) => n + m.content.length, 0) + fullQ.length < 3600;   // stay well inside a 2k context
-  const messages = chained ? [...chain.messages, { role: 'user', content: passage ? `Question: ${fullQ}` : screenMsg(fullQ) }] : first;
-  const { text } = await llm.stream(messages, { temperature: 0.1, maxTokens: opts.length ? 160 : 120 });
+  const messages = chained ? [...chain.messages, { role: 'user', content: `Question: ${fullQ}` }] : first;
+  // Multiple choice: once the reply starts with a choice letter and a word of it ("B. To…"), the answer is known — stop
+  // there instead of writing out the whole option (12 tokens/s on the iPad).
+  let stopped = false;
+  const onToken = opts.length && QA_CHAIN.stopEarly ? (t) => { if (!stopped && /^\s*\**\s*\(?[A-H][.)]\**\s+\S{2,}/.test(t)) { stopped = true; llm.interrupt?.(); } } : undefined;
+  const { text } = await llm.stream(messages, { temperature: 0.1, maxTokens: opts.length ? (QA_CHAIN.mcTokens || 160) : 120, onToken });
   chain.messages = [...messages, { role: 'assistant', content: text }]; chain.passage = passage;
   const ans = cleanEdit(text).replace(/\s*\n+\s*/g, ' ');
   return opts.length ? formatChoice(ans, opts) : trimCopied(ans, q, ctx);
