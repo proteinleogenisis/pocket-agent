@@ -18242,6 +18242,11 @@ class MLCEngine {
             }
             const curModelConfig = Object.assign(Object.assign(Object.assign({}, JSON.parse(new TextDecoder().decode(configData))), modelRecord.overrides), chatOpts);
             this.loadedModelIdToChatConfig.set(modelId, curModelConfig);
+            // Pocket Agent patch: report each load step's time, and load the tokenizer alongside the wasm/GPU/weights steps.
+            const paStep = (name) => { var _p; (_p = this.initProgressCallback) === null || _p === void 0 ? void 0 : _p.call(this, { progress: 0, timeElapsed: (performance.now() - tstart) / 1000, text: `step:${name}` }); };
+            paStep('config');
+            const tokenizerPromise = asyncLoadTokenizer(modelUrl, curModelConfig, this.appConfig, this.logger, modelRecord.integrity).then((t) => { paStep('tokenizer'); return t; });
+            tokenizerPromise.catch(() => { });
             // load tvm wasm
             const wasmCache = libExports$2.createArtifactCache("webllm/wasm", getCacheOptions(this.appConfig));
             const wasmUrl = modelRecord.model_lib;
@@ -18267,8 +18272,10 @@ class MLCEngine {
             if ((_e = modelRecord.integrity) === null || _e === void 0 ? void 0 : _e.model_lib) {
                 yield verifyIntegrity(wasmSource, modelRecord.integrity.model_lib, wasmUrl, modelRecord.integrity.onFailure);
             }
+            paStep('wasm-read');
             const wasm = new Uint8Array(wasmSource);
             const tvm = yield libExports$2.instantiate(wasm.buffer, libExports$2.createPolyfillWASI(), this.logger);
+            paStep('wasm-compiled');
             if (this.initProgressCallback !== undefined) {
                 tvm.registerInitProgressCallback(this.initProgressCallback);
             }
@@ -18309,8 +18316,10 @@ class MLCEngine {
                 }
             });
             tvm.initWebGPU(gpuDetectOutput.device);
-            const tokenizer = yield asyncLoadTokenizer(modelUrl, curModelConfig, this.appConfig, this.logger, modelRecord.integrity);
+            paStep('gpu');
             yield tvm.fetchTensorCache(packageResources.tensorCacheBaseUrl, tvm.webgpu(), Object.assign(Object.assign({}, getTensorCacheAccessOptions("webllm/model", this.appConfig)), { signal: (_f = this.reloadController) === null || _f === void 0 ? void 0 : _f.signal }));
+            paStep('weights');
+            const tokenizer = yield tokenizerPromise;
             // Instantiate pipeline
             // TODO: would be good to somehow check for error when LLMChatPipeline is loaded for an
             // embedding model, and prompt user to use ModelRecord.model_type
@@ -18325,6 +18334,7 @@ class MLCEngine {
                 });
             }
             yield newPipeline.asyncLoadWebGPUPipelines();
+            paStep('shaders');
             this.loadedModelIdToPipeline.set(modelId, newPipeline);
             this.loadedModelIdToLock.set(modelId, new CustomLock());
             // Clean up

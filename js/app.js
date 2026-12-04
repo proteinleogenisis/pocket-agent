@@ -512,7 +512,8 @@ async function loadModel(id) {
     await llm.load(id, {
       contextWindow: settings.contextWindow,
       onProgress: (r) => {
-        const ph = /shader/i.test(r.text) ? 'shaders' : /cache|fetch|param/i.test(r.text) ? 'weights' : 'other';
+        if (r.text.startsWith('step:')) { phase[r.text.slice(5)] = Math.round(performance.now() - tL0); return; }   // load step timings (vendor patch)
+        const ph = /shader/i.test(r.text) ? 'shader-msgs' : /cache|fetch|param/i.test(r.text) ? 'weight-msgs' : 'other';
         if (!(ph in phase)) phase[ph] = Math.round(performance.now() - tL0);
         const pct = Math.round(r.progress * 100), cached = NATIVE || !/Fetching param cache|MB fetched/i.test(r.text);
         if (!cached && !sawDownload) { sawDownload = true; diag('downloading', { text: r.text.slice(0, 80) }); }   // "Start to fetch params" comes first in both cases
