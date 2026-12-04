@@ -10,8 +10,9 @@ export function screenText(pages, pg) {
   return lines.join('\n');
 }
 const letterOf = (s) => (/^\s*\**\s*([A-D])[.)]/.exec(s) || /Answer:?\s*\**\(?([A-D])\b/i.exec(s) || [])[1] || null;
-export async function runPipeline(pages) {
+export async function runPipeline(pages, chain) {
   const agent = await import(base + 'js/agent.js?v=' + Date.now());
+  if (chain) Object.assign(agent.QA_CHAIN, chain);
   const out = []; let right = 0, total = 0; const t0 = performance.now();
   for (const pg of pages) {
     const screen = screenText(pages, pg);

@@ -8191,7 +8191,18 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
 		                let fetchedBytes = 0;
 		                let fetchedShards = 0;
 		                let timeElapsed = 0;
-		                const cacheOnly = yield artifactCache.hasAllKeys(list.map(key => new URL(key.dataPath, tensorCacheUrl).href));
+		                // Pocket Agent patch: listing every cache key (hasAllKeys) takes seconds on an iPad. Looking up the first and
+		                // last shard is enough to tell a downloaded model from a new one; a missing middle shard is still fetched
+		                // by the loading loop below (fetchWithCache), so this never breaks a load.
+		                const shardUrls = list.map(key => new URL(key.dataPath, tensorCacheUrl).href);
+		                let cacheOnly;
+		                if (typeof caches !== "undefined" && typeof artifactCache.scope === "string" && artifactCache.constructor && artifactCache.constructor.name === "ArtifactCache") {
+		                    if (artifactCache.cache === undefined) artifactCache.cache = yield caches.open(artifactCache.scope);
+		                    cacheOnly = !!(yield artifactCache.cache.match(new Request(shardUrls[0]))) && !!(yield artifactCache.cache.match(new Request(shardUrls[shardUrls.length - 1])));
+		                }
+		                else {
+		                    cacheOnly = yield artifactCache.hasAllKeys(shardUrls);
+		                }
 		                // `loading`: we have finished downloading (or already cacheOnly) and are loading onto WebGPU
 		                const reportCallback = (iter, loading = false) => {
 		                    // report

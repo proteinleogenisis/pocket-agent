@@ -626,7 +626,11 @@ function optionFor(result, opts) {
   const hit = want && opts.find((o) => numSet(o.text) === want);
   return hit ? `${hit.L}. ${hit.text}` : null;
 }
-async function answerScreenQuestion(fullQ, screen, allQs, { llm, settings, ui }) {
+// Questions on one screen are asked as one conversation: question 1 carries the screen text, later ones are follow-up
+// turns. WebLLM keeps what it already read, so the iPad reads the instructions and the passage once instead of for
+// every question (reading the prompt is ~80% of the time: 65 tokens/s on the iPad). chain = { messages, passage }.
+export const QA_CHAIN = { passage: true, worksheet: true };   // which screens are chained (tests flip these)
+async function answerScreenQuestion(fullQ, screen, allQs, { llm, settings, ui, chain = {} }) {
   const { stem: q, opts } = parseChoice(fullQ);
   const form = solveForms(q);
   if (form) { if (!opts.length) return form; const o = optionFor(form, opts); if (o) return o; }
@@ -634,10 +638,14 @@ async function answerScreenQuestion(fullQ, screen, allQs, { llm, settings, ui })
   const expr = mathFromWords(q.replace(/\?$/, ''));
   if (expr) { const r = await runTool({ tool: 'calculate', input: expr }, { settings, screen: null, ui }); if (r.ok) { if (!opts.length) return r.text; const o = optionFor(r.text, opts); if (o) return o; } }
   const ctx = questionContext(fullQ, screen, allQs);
-  const { text } = await llm.stream([
-    { role: 'system', content: 'Answer the question using the text from the user\'s screen (notes, a reading, a worksheet). If the screen text contains the answer, use it. Answer ONLY what the question asks, in one short plain sentence — do not copy the whole sentence from the text if it contains other details. No lists, no markdown, no steps. For math, give the final answer with at most one short step in the same sentence.' },
-    { role: 'user', content: `Screen text:\n"""\n${ctx.slice(0, 2000)}\n"""\n\nQuestion: ${fullQ}` },
-  ], { temperature: 0.1, maxTokens: opts.length ? 160 : 120 });
+  const passage = ctx !== fullQ;
+  const screenMsg = (t) => `Screen text:\n"""\n${t}\n"""\n\nQuestion: ${fullQ}`;
+  const first = [{ role: 'system', content: 'Answer the question using the text from the user\'s screen (notes, a reading, a worksheet). If the screen text contains the answer, use it. Answer ONLY what the question asks, in one short plain sentence — do not copy the whole sentence from the text if it contains other details. No lists, no markdown, no steps. For math, give the final answer with at most one short step in the same sentence.' }, { role: 'user', content: screenMsg(ctx.slice(0, 2000)) }];
+  const chained = (passage ? QA_CHAIN.passage : QA_CHAIN.worksheet) && chain.messages && chain.passage === passage
+    && chain.messages.reduce((n, m) => n + m.content.length, 0) + fullQ.length < 3600;   // stay well inside a 2k context
+  const messages = chained ? [...chain.messages, { role: 'user', content: passage ? `Question: ${fullQ}` : screenMsg(fullQ) }] : first;
+  const { text } = await llm.stream(messages, { temperature: 0.1, maxTokens: opts.length ? 160 : 120 });
+  chain.messages = [...messages, { role: 'assistant', content: text }]; chain.passage = passage;
   const ans = cleanEdit(text).replace(/\s*\n+\s*/g, ' ');
   return opts.length ? formatChoice(ans, opts) : trimCopied(ans, q, ctx);
 }
@@ -828,11 +836,12 @@ export async function handle({ text, llm, settings, history, screen, attachment 
     if (qs) {
       const parts = [];
       const allQs = screenQuestions(screen);
+      const chain = {};
       for (const [i, q] of qs.entries()) {
         const head = q.split('\n')[0];
         ui.status?.(`Answering ${qs.length > 1 ? `${i + 1}/${qs.length}: ` : ''}${head.slice(0, 60)}`);
         let ans;
-        try { ans = (llm.ready || llm.recoverable) ? await answerScreenQuestion(q, screen, allQs, { llm, settings, ui }) : null; }
+        try { ans = (llm.ready || llm.recoverable) ? await answerScreenQuestion(q, screen, allQs, { llm, settings, ui, chain }) : null; }
         catch (e) { ans = `(couldn't answer: ${e?.message || e})`; }
         if (ans == null) { const r = await handle({ text: q.replace(/\n/g, ' '), llm, settings, history: [], screen: null, attachment: null, ui: { ...ui, inStep: true, token: () => {} } }); ans = String(r.text ?? r.output ?? ''); }
         ans = String(ans).trim() || '(no answer)';

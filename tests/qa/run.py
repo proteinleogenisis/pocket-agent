@@ -31,16 +31,13 @@ def screen_text(pg):
     return '\n'.join(lines)
 
 def score(reply, items):
+    # The pop-up numbers its answers 1..n per page; each block ends with the chosen option ("B. has").
+    blocks = re.split(r'\n\n(?=\d+\.\s)', reply.split('\U0001F4CB')[0].strip())
     got = {}
-    for it in items:
-        n = it['n']
-        m = re.search(rf'(?:^|\n|\*\*)\s*(?:Q(?:uestion)?\s*)?{n}\s*[.):\-]\s*\**\s*(?:Answer:?\s*)?\(?([A-D])\b', reply)
-        if m: got[n] = m.group(1)
-        else:
-            # "C) 12" style without number: fall back to the choice text
-            if len(items) == 1:
-                m = re.search(r'\b([A-D])\)', reply)
-                if m: got[n] = m.group(1)
+    for it, blk in zip(items, blocks):
+        lines = [l for l in blk.strip().split('\n') if l.strip()]
+        m = re.match(r'\s*\**\s*([A-D])[.)]', lines[-1]) if len(lines) > 1 else None
+        if m: got[it['n']] = m.group(1)
     right = sum(1 for it in items if got.get(it['n']) == it['answer'])
     return right, got
 
@@ -68,7 +65,7 @@ for i in pages:
         d = ev(f"{SINCE}.find(e => e.ev === 'answer' || e.ev === 'answer-error') || null") or {}
         if d.get('ev') in ('answer', 'answer-error'): ans = d; break
         time.sleep(2)
-    reply = ev("document.querySelector('#log').lastElementChild?.innerText || ''") or ''
+    reply = (ev("[...document.querySelectorAll('#log > .msg.assistant')].slice(-1).map(e => e.innerText)[0] || ''") or '')
     right, got = score(reply, key[str(i)])
     tot_right += right; tot_q += len(key[str(i)])
     print(f"\n=== page {i} ({pg['title']}): {right}/{len(key[str(i)])}   load {ready.get('sec')}s phase {ready.get('phase')}   answer {ans and ans.get('total')} ms ({ans and ans.get('chars')} chars)")
