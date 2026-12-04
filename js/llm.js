@@ -89,7 +89,7 @@ const GPU_TRANSIENT = /map ?async|OperationError|mapAsync|GPUBuffer/i;
 export const isTransientGpu = (e) => GPU_TRANSIENT.test(`${e?.name || ''} ${e?.message || e}`);
 
 class LocalLLM {
-  engine = null; worker = null; modelId = null; loadSeconds = 0; busy = false;
+  engine = null; worker = null; modelId = null; loadSeconds = 0; busy = false; _abort = null;
   lastLoad = null;           // { id, contextWindow } — used to rebuild after GPU loss
   loading = null;            // in-flight load promise: loads are serialized
   onRecover = null;          // UI hook: (phase) => void
@@ -101,9 +101,13 @@ class LocalLLM {
       const { contextWindow = 2048, onProgress } = opts;
       const t0 = performance.now();
       this.worker = new Worker(new URL('./llm-worker.js', import.meta.url), { type: 'module' });
-      this.engine = await CreateWebWorkerMLCEngine(this.worker, id,
+      // release() during a load terminates the worker; WebLLM would then wait forever, so it also aborts this.
+      const aborted = new Promise((_, rej) => { this._abort = rej; });
+      const engine = await Promise.race([CreateWebWorkerMLCEngine(this.worker, id,
         { appConfig: APP_CONFIG, initProgressCallback: (r) => onProgress?.(r) },
-        { context_window_size: contextWindow });
+        { context_window_size: contextWindow }), aborted]);
+      this._abort = null;
+      this.engine = engine;
       this.modelId = id;
       this.lastLoad = { id, contextWindow };
       this.loadSeconds = (performance.now() - t0) / 1000;
@@ -122,7 +126,11 @@ class LocalLLM {
   }
 
   // Instant, synchronous drop of the GPU copy (terminating the worker frees it); lastLoad stays, so a later request reloads it.
-  release() { this.worker?.terminate(); this.engine = null; this.worker = null; this.modelId = null; }
+  // Also cancels a load in progress (it rejects with RELEASED).
+  release() {
+    this._abort?.(new Error('RELEASED')); this._abort = null;
+    this.worker?.terminate(); this.engine = null; this.worker = null; this.modelId = null;
+  }
 
   // Rebuild the engine from the on-device copy (no download) after the GPU was lost.
   async recover() {
@@ -154,7 +162,7 @@ class LocalLLM {
           await new Promise((r) => setTimeout(r, 3000));
           if (done) return;
           finish(reject, new Error('STALLED'));
-          this.recover().catch(() => {});                     // then restart the engine
+          if (this.engine && !(typeof document !== 'undefined' && document.hidden)) this.recover().catch(() => {});   // then restart the engine (not after a release)
         }, idleMs);
       };
       arm();

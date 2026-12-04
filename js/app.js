@@ -424,7 +424,8 @@ async function initModelUI() {
       localStorage.setItem('pa.popCrashes', String(n));
     } catch {}
     if (genCrashed && !popFellBack) addMsg('err', OOM_MSG);
-  } else if (!NATIVE) watchVisibility();
+  }
+  if (!NATIVE) watchVisibility();
   const best = settings.brainFallback ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) : (modelIdFor('Pocket-Agent-1.5B', gpu.f16 !== false) || modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false));
   if (gpu.ok && !settings.brainFallback && !settings.userPickedModel && settings.modelId !== best) {
     settings.brainBest = true; settings.contextWindow = 2048; settings.modelId = best; store.saveSettings(settings);
@@ -458,16 +459,23 @@ async function initModelUI() {
 // It must happen synchronously in the event: Safari freezes a background tab's scripts almost at once (seen on the iPad),
 // so a timer or an await would never run and iPadOS kills the tab (or the one next to it) instead.
 let releasedModel = null;
+// The ⌘⇧Space pop-up is worse: closing it only hides the page, which keeps its 1.2 GB, and the next ⌘⇧Space loads a
+// second copy in the same process — 2.28 GB, and iPadOS killed it (seen 2026-12-04). So a hidden pop-up always lets go,
+// even mid-load or mid-answer (nobody is looking at it), and reloads only if it's shown again.
 function watchVisibility() {
+  const letGo = (why) => {
+    if (!(llm.ready || llm.loading)) return;
+    if (!POP && (!llm.ready || busy || llm.busy || llm.loading)) return;   // the tab never cuts off an answer or a load
+    releasedModel = llm.lastLoad?.id || settings.modelId;
+    llm.release();
+    diag('release', { why });
+    $('modelDot').className = 'dot'; $('modelLabel').textContent = POP ? 'AI paused' : 'AI paused (tab in background)';
+  };
   document.addEventListener('visibilitychange', () => {
-    if (popupMode) return;
-    if (document.hidden) {
-      if (!llm.ready || busy || llm.busy || llm.loading) return;   // never cut off an answer or a load
-      releasedModel = llm.lastLoad?.id || settings.modelId;
-      llm.release();
-      $('modelDot').className = 'dot'; $('modelLabel').textContent = 'AI paused (tab in background)';
-    } else if (releasedModel) { const id = releasedModel; releasedModel = null; loadModel(id); }
+    if (document.hidden) letGo('hidden');
+    else if (releasedModel) { const id = releasedModel; releasedModel = null; loadModel(id); }
   });
+  if (POP) addEventListener('pagehide', () => letGo('pagehide'));
 }
 
 // Native iPad app: the 1.5B model runs in llama.cpp (Metal) and loads automatically.
@@ -488,7 +496,7 @@ async function loadModel(id) {
   $('loadProgress').hidden = false; $('loadModelBtn').disabled = true;
   try { localStorage.setItem('pa.loadingModel', id); } catch {}
   diag('load-start', { id: id.replace(/-q4f.*$/, ''), sw: !!navigator.serviceWorker?.controller });
-  let sawDownload = false;
+  let sawDownload = false; const tL0 = performance.now(); const phase = {};
   // Big models come through the service worker (./models/remote/…). On a first visit — e.g. the very first
   // ⌘⇧Space pop-up — it isn't controlling the page yet, so wait for it instead of failing the download.
   if (!NATIVE && /\/models\/remote\//.test(modelRecord(id)?.model || '') && 'serviceWorker' in navigator && !navigator.serviceWorker.controller) {
@@ -504,6 +512,8 @@ async function loadModel(id) {
     await llm.load(id, {
       contextWindow: settings.contextWindow,
       onProgress: (r) => {
+        const ph = /shader/i.test(r.text) ? 'shaders' : /cache|fetch|param/i.test(r.text) ? 'weights' : 'other';
+        if (!(ph in phase)) phase[ph] = Math.round(performance.now() - tL0);
         const pct = Math.round(r.progress * 100), cached = NATIVE || !/Fetching param cache|MB fetched/i.test(r.text);
         if (!cached && !sawDownload) { sawDownload = true; diag('downloading', { text: r.text.slice(0, 80) }); }   // "Start to fetch params" comes first in both cases
         const t = cached ? `Starting the AI… ${pct}%` : `Downloading the AI (one time only)… ${pct}%`;
@@ -518,9 +528,10 @@ async function loadModel(id) {
     // Old brains the app no longer offers still fill the iPad's storage (~1.3 GB seen): clear them once the AI is up.
     if (!NATIVE) setTimeout(() => pruneOldModels(), 4000);
     try { localStorage.removeItem('pa.loadingModel'); localStorage.removeItem('pa.loadCrashes'); } catch {}
-    diag('load-ok', { sec: +llm.loadSeconds.toFixed(1), downloaded: sawDownload });
+    diag('load-ok', { sec: +llm.loadSeconds.toFixed(1), downloaded: sawDownload, phase, last: Math.round(performance.now() - tL0) });
   } catch (e) {
     try { localStorage.removeItem('pa.loadingModel'); } catch {}
+    if (e?.message === 'RELEASED') { $('loadProgress').hidden = true; $('loadModelBtn').disabled = false; return; }   // let go on purpose (hidden)
     $('modelDot').className = 'dot'; $('modelLabel').textContent = 'Model not loaded';
     await llm.unload();
     const msg = String(e?.message || e);
