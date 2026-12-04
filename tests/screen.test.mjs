@@ -1,5 +1,6 @@
 // Screen-question detection tests. Run: node tests/screen.test.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { handle, screenQuestions, pickScreenQuestions, joinWrapped, solveExact, parseChoice, formatChoice, solveForms, questionContext } from '../js/agent.js';
 
 let pass = 0; const fails = [];
@@ -246,6 +247,21 @@ test('math worksheet: each question goes alone', () => {
   const screen = 'Set A\n1. What is 2 + 2?\nA) 3   B) 4\n2. What is 3 + 3?\nA) 6   B) 7';
   const qs = screenQuestions(screen);
   assert.equal(questionContext(qs[0], screen, qs), qs[0]);
+});
+
+// The pop-up cleans OCR text before detecting questions: short answer choices ("A) 1 B) 2 C) 3 D) 6", "A) 3") must
+// survive, or the question reaches the AI without its choices (cost 3 of 37 on the iPad quiz).
+test('cleanScreen keeps short answer choices', () => {
+  const src = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const pick = (re) => src.match(re)[0];
+  const cleanScreen = new Function([pick(/^const CHROME[^\n]*\n/m), pick(/^const STATUS[^\n]*\n/m), pick(/^export function cleanScreen[\s\S]*?\n}\n/m).replace('export ', ''), 'return cleanScreen;'].join('\n'))();
+  const out = cleanScreen('Set E\n20. If 4(3 − x) = 2x − 6, what is the value of x?\nA) 1   B) 2   C) 3   D) 6\n21. What is the minimum value of f(x) = 2x² − 8x + 3?\nA) −5\nB) −3\nC) 2\nD) 3\n•\n⌂');
+  assert.match(out, /A\) 1 B\) 2 C\) 3 D\) 6/);
+  assert.match(out, /D\) 3$/);
+  const qs = screenQuestions(out);
+  assert.equal(qs.length, 2);
+  assert.match(qs[0], /\nC\. 3\n/);
+  assert.match(qs[1], /\nA\. −5\n/);
 });
 
 console.log(`screen tests: ${pass} passed, ${fails.length} failed`);

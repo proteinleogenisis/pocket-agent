@@ -850,7 +850,8 @@ export function cleanScreen(text) {
   for (let l of String(text).split(/\n/)) {
     l = l.replace(/\s+/g, ' ').trim();
     if (STATUS.test(l) || /^[<‹]\s*\S/.test(l) || /^[=≡☰]?\s*\d{1,3}\s?%(\s+\S{1,3})*$/.test(l) || /^\S+\.(docx?|pptx?|pdf|key|pages|xlsx?)$/i.test(l)) continue;
-    if (l.length < 3 || CHROME.test(l) || !/[a-z0-9]{2}/i.test(l)) continue;
+    const choice = /^\(?[A-H][.)]\s*\S/.test(l);   // answer choices like "A) 3" or "A) 1 B) 2 C) 3 D) 6" are short but real
+    if (!choice && (l.length < 3 || CHROME.test(l) || !/[a-z0-9]{2}/i.test(l))) continue;
     if (out[out.length - 1] !== l) out.push(l);
   }
   return out.join('\n');
