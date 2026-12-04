@@ -41,7 +41,11 @@ def score(reply, items):
     right = sum(1 for it in items if got.get(it['n']) == it['answer'])
     return right, got
 
+def alive():
+    return ev('document.visibilityState', timeout=15) == 'visible'
+
 key = json.load(open(os.path.join(here, 'key.json')))
+sys.stdout.reconfigure(line_buffering=True)
 pages = [int(a) for a in sys.argv[1:]] or list(range(1, len(make.PAGES) + 1))
 tot_right = tot_q = 0
 for i in pages:
@@ -58,7 +62,9 @@ for i in pages:
         if d.get('ev') == 'load-ok': ready = d; break
         if d.get('ev') == 'load-fail': print('load failed', d); break
         time.sleep(2)
-    if not ready: print(f'page {i}: AI never became ready'); continue
+    if not ready:
+        if not alive(): sys.exit(f'page {i}: the pop-up is gone or hidden (iPad locked?) — stopping')
+        print(f'page {i}: AI never became ready'); continue
     ev("(window.__pa.send(''), 1)")
     t1 = time.time(); ans = None
     while time.time() - t1 < 240:
