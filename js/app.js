@@ -426,6 +426,13 @@ async function initModelUI() {
     if (genCrashed && !popFellBack) addMsg('err', OOM_MSG);
   }
   if (!NATIVE) watchVisibility();
+  // The ⌘⇧Space pop-up always uses the 0.5B (user's choice, 2026-12-10). With the 1.5B it takes ~1.9 GB, and iPadOS then
+  // kills the Safari page underneath (Gemini reloaded in 2 of 3 tests on the 4 GB iPad); the 0.5B takes ~1.0 GB, kept the
+  // page through 4 launches in a row and starts in ~2 s. Safari's own Pocket Agent tab keeps the 1.5B (nothing underneath).
+  if (inPopup) {
+    const small = modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) || modelIdFor('Qwen3-0.6B', gpu.f16 !== false);
+    if (small && settings.modelId !== small) { settings.modelId = small; settings.brainFallback = true; store.saveSettings(settings); }
+  }
   const best = settings.brainFallback ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) : (modelIdFor('Pocket-Agent-1.5B', gpu.f16 !== false) || modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false));
   if (gpu.ok && !settings.brainFallback && !settings.userPickedModel && settings.modelId !== best) {
     settings.brainBest = true; settings.contextWindow = 2048; settings.modelId = best; store.saveSettings(settings);
@@ -467,7 +474,7 @@ function watchVisibility() {
     if (!(llm.ready || llm.loading)) return;
     if (!POP && (!llm.ready || busy || llm.busy || llm.loading)) return;   // the tab never cuts off an answer or a load
     releasedModel = llm.lastLoad?.id || settings.modelId;
-    llm.release();
+    llm.release(); if (POP) popHold(false);
     diag('release', { why });
     $('modelDot').className = 'dot'; $('modelLabel').textContent = POP ? 'AI paused' : 'AI paused (tab in background)';
   };
@@ -489,8 +496,46 @@ async function initNativeModel() {
   if (st.hasModel) loadModel('native');
 }
 
+// One AI at a time across pop-ups: pressing ⌘⇧Space again quickly can start a new pop-up while the last one still holds
+// (or is loading) its copy — two copies at once got the Safari page underneath killed (iPad memory report, 2026-12-07).
+// A pop-up holding the AI stamps pa.popHold every second; a new one waits (up to 6 s) for that stamp to go stale or be
+// cleared, and for 1.5 s after the last release so the GPU memory is really given back.
+const POP_ID = Math.random().toString(36).slice(2);
+let popHoldTimer = null;
+function popHold(on) {
+  clearInterval(popHoldTimer); popHoldTimer = null;
+  try {
+    if (on) { const stamp = () => localStorage.setItem('pa.popHold', JSON.stringify({ id: POP_ID, t: Date.now() })); stamp(); popHoldTimer = setInterval(stamp, 1000); }
+    else {
+      const h = JSON.parse(localStorage.getItem('pa.popHold') || 'null');
+      if (h?.id === POP_ID) localStorage.removeItem('pa.popHold');
+      localStorage.setItem('pa.popReleasedAt', String(Date.now()));
+    }
+  } catch {}
+}
+async function waitForOtherPopup() {
+  const t0 = Date.now();
+  for (;;) {
+    let busyElsewhere = false, sinceRelease = 1e9;
+    try {
+      const h = JSON.parse(localStorage.getItem('pa.popHold') || 'null');
+      busyElsewhere = !!h && h.id !== POP_ID && Date.now() - h.t < 2500;
+      sinceRelease = Date.now() - +(localStorage.getItem('pa.popReleasedAt') || 0);
+    } catch {}
+    if ((!busyElsewhere && sinceRelease >= 1500) || Date.now() - t0 > 6000) return Date.now() - t0;
+    $('loadText').textContent = 'Waiting for the last pop-up to close…';
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
 async function loadModel(id) {
   if (!id) return;
+  if (POP && !NATIVE) {
+    $('modelDot').className = 'dot loading'; $('loadProgress').hidden = false;
+    const waited = await waitForOtherPopup();
+    if (waited > 0) diag('pop-wait', { ms: waited });
+    if (document.hidden) { $('modelDot').className = 'dot'; $('loadProgress').hidden = true; releasedModel = id; return; }   // closed while waiting
+    popHold(true);
+  }
   window.__paT = { ...(window.__paT || {}), loadStart: Math.round(performance.now()) };
   $('modelDot').className = 'dot loading'; $('modelLabel').textContent = 'Loading…';
   $('loadProgress').hidden = false; $('loadModelBtn').disabled = true;
@@ -534,6 +579,7 @@ async function loadModel(id) {
     try { localStorage.removeItem('pa.loadingModel'); } catch {}
     if (e?.message === 'RELEASED') { $('loadProgress').hidden = true; $('loadModelBtn').disabled = false; return; }   // let go on purpose (hidden)
     $('modelDot').className = 'dot'; $('modelLabel').textContent = 'Model not loaded';
+    if (POP) popHold(false);
     await llm.unload();
     const msg = String(e?.message || e);
     diag('load-fail', { msg: msg.slice(0, 200), step: $('loadText').textContent.slice(0, 100) });
