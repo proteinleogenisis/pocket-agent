@@ -1,6 +1,6 @@
 // Offline support: precaches the app shell and vendored engines (OCR, Python, model runtime).
 // Model weights are cached separately by WebLLM; this worker never touches them.
-const VERSION = 'ccf5e3e99f0d';
+const VERSION = 'e27ddedf97e8';
 const CACHE = `pocket-agent-${VERSION}`;
 const FILES = [
   "./",

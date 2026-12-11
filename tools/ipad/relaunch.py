@@ -39,6 +39,7 @@ for c in range(1, cycles + 1):
     if not mark and pg: ev(pg, '(window.__paMark = Date.now(), 1)')
     sh('xcrun', 'devicectl', 'device', 'process', 'launch', '--device', D, '--payload-url', 'shortcuts://run-shortcut?name=Pocket%20Agent', 'com.apple.shortcuts')
     time.sleep(wait)
-    d = ev('pop', "window.__diag ? window.__diag().slice(-4).map(e => e.ev + (e.sec ? ' ' + e.sec + 's' : '') + (e.why ? ' ' + e.why : '')).join(', ') : ''")
+    d = ev('pop', "(document.getElementById('loadText')?.textContent || '') + ' | ' + (window.__diag ? window.__diag().slice(-4).map(e => e.ev + (e.sec ? ' ' + e.sec + 's' : '') + (e.ms && e.ev === 'pop-wait' ? ' ' + e.ms + 'ms' : '') + (e.why ? ' ' + e.why : '')).join(', ') : '')")
     print(f'cycle {c}: {state} before launch | mem {mem()} | pop-up: {d}')
+sh('xcrun', 'devicectl', 'device', 'process', 'launch', '--device', D, 'com.apple.mobilesafari'); time.sleep(3)   # a page behind the pop-up is frozen: check it in front
 pg = page_id(); print('end:', 'page kept' if pg and ev(pg, 'window.__paMark || 0') else 'PAGE RELOADED')

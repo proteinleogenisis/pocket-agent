@@ -498,42 +498,49 @@ async function initNativeModel() {
 
 // One AI at a time across pop-ups: pressing ⌘⇧Space again quickly can start a new pop-up while the last one still holds
 // (or is loading) its copy — two copies at once got the Safari page underneath killed (iPad memory report, 2026-12-07).
-// A pop-up holding the AI stamps pa.popHold every second; a new one waits (up to 6 s) for that stamp to go stale or be
-// cleared, and for 1.5 s after the last release so the GPU memory is really given back.
+// A new pop-up asks on a BroadcastChannel whether another one holds an AI and waits (up to 6 s) until none answers, and
+// until 1.5 s after the last release so the GPU memory is really given back. No timer writes to localStorage: WebKit runs
+// a site's localStorage and Cache Storage on one queue, and a once-a-second stamp slowed the AI's start from 2 s to 40 s.
 const POP_ID = Math.random().toString(36).slice(2);
-let popHoldTimer = null;
+let popHolding = false;
+const popChan = POP && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pa-pop') : null;
+if (popChan) popChan.onmessage = (e) => { if (e.data?.q === 'who' && e.data.id !== POP_ID && popHolding && !document.hidden) popChan.postMessage({ a: 'held', id: POP_ID }); };
 function popHold(on) {
-  clearInterval(popHoldTimer); popHoldTimer = null;
-  try {
-    if (on) { const stamp = () => localStorage.setItem('pa.popHold', JSON.stringify({ id: POP_ID, t: Date.now() })); stamp(); popHoldTimer = setInterval(stamp, 1000); }
-    else {
-      const h = JSON.parse(localStorage.getItem('pa.popHold') || 'null');
-      if (h?.id === POP_ID) localStorage.removeItem('pa.popHold');
-      localStorage.setItem('pa.popReleasedAt', String(Date.now()));
-    }
-  } catch {}
+  popHolding = on;
+  if (!on) try { localStorage.setItem('pa.popReleasedAt', String(Date.now())); } catch {}
 }
 async function waitForOtherPopup() {
   const t0 = Date.now();
   for (;;) {
-    let busyElsewhere = false, sinceRelease = 1e9;
-    try {
-      const h = JSON.parse(localStorage.getItem('pa.popHold') || 'null');
-      busyElsewhere = !!h && h.id !== POP_ID && Date.now() - h.t < 2500;
-      sinceRelease = Date.now() - +(localStorage.getItem('pa.popReleasedAt') || 0);
-    } catch {}
-    if ((!busyElsewhere && sinceRelease >= 1500) || Date.now() - t0 > 6000) return Date.now() - t0;
+    let held = false;
+    if (popChan) {
+      const seen = (e) => { if (e.data?.a === 'held' && e.data.id !== POP_ID) held = true; };
+      popChan.addEventListener('message', seen);
+      popChan.postMessage({ q: 'who', id: POP_ID });
+      await new Promise((r) => setTimeout(r, 200));
+      popChan.removeEventListener('message', seen);
+    }
+    let sinceRelease = 1e9;
+    try { sinceRelease = Date.now() - +(localStorage.getItem('pa.popReleasedAt') || 0); } catch {}
+    if ((!held && sinceRelease >= 1500) || Date.now() - t0 > 6000) return Date.now() - t0;
     $('loadText').textContent = 'Waiting for the last pop-up to close…';
-    await new Promise((r) => setTimeout(r, 250));
+    if (!held) await new Promise((r) => setTimeout(r, Math.min(300, 1500 - sinceRelease)));
   }
 }
+// The pop-up's AI is always the 0.5B (see the start-up code): decided here so every caller gets it, whatever ran first.
+const popModel = (id) => (POP && !NATIVE && gpu ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) || modelIdFor('Qwen3-0.6B', gpu.f16 !== false) || id : id);
+let popWaiting = false;
 async function loadModel(id) {
+  id = popModel(id);
   if (!id) return;
   if (POP && !NATIVE) {
+    if (popWaiting) return;   // another call is already waiting to load
     $('modelDot').className = 'dot loading'; $('loadProgress').hidden = false;
-    const waited = await waitForOtherPopup();
-    if (waited > 0) diag('pop-wait', { ms: waited });
+    popWaiting = true;
+    const waited = await waitForOtherPopup().finally(() => { popWaiting = false; });
+    if (waited > 400) diag('pop-wait', { ms: waited });
     if (document.hidden) { $('modelDot').className = 'dot'; $('loadProgress').hidden = true; releasedModel = id; return; }   // closed while waiting
+    if (llm.ready && llm.modelId === id) return;
     popHold(true);
   }
   window.__paT = { ...(window.__paT || {}), loadStart: Math.round(performance.now()) };
