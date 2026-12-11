@@ -426,6 +426,13 @@ async function initModelUI() {
     if (genCrashed && !popFellBack) addMsg('err', OOM_MSG);
   }
   if (!NATIVE) watchVisibility();
+  // The ⌘⇧Space pop-up always uses the 0.5B (user's choice, 2026-12-10). With the 1.5B it takes ~1.9 GB, and iPadOS then
+  // kills the Safari page underneath (Gemini reloaded in 2 of 3 tests on the 4 GB iPad); the 0.5B takes ~1.0 GB, kept the
+  // page through 4 launches in a row and starts in ~2 s. Safari's own Pocket Agent tab keeps the 1.5B (nothing underneath).
+  if (inPopup) {
+    const small = modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) || modelIdFor('Qwen3-0.6B', gpu.f16 !== false);
+    if (small && settings.modelId !== small) { settings.modelId = small; settings.brainFallback = true; store.saveSettings(settings); }
+  }
   const best = settings.brainFallback ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) : (modelIdFor('Pocket-Agent-1.5B', gpu.f16 !== false) || modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false));
   if (gpu.ok && !settings.brainFallback && !settings.userPickedModel && settings.modelId !== best) {
     settings.brainBest = true; settings.contextWindow = 2048; settings.modelId = best; store.saveSettings(settings);
@@ -438,15 +445,18 @@ async function initModelUI() {
   // In the pop-up it also starts when not downloaded yet, so a first-time download begins right away.
   if (gpu.ok && settings.modelId && (/[#&]ctx=/.test(location.hash) || settings.loadedOk === settings.modelId || await isCached(settings.modelId))) loadModel(settings.modelId);
   // The Advanced brain list (with ✓ for downloaded ones) fills in afterwards, once the brain is up: its cache checks
-  // are slow on the iPad and would delay the load.
+  // are slow on the iPad and would delay the load. Wait on the dot, not just llm.loading: a pop-up first waits for the last
+  // pop-up to let go, so llm.loading can still be empty here (the checks then ran during the load: 2 s became 40 s).
+  // The pop-up skips the checks altogether (5 × 4-8 s of storage work; its Settings list doesn't need the ✓).
   (async () => {
+    while ($('modelDot').className.includes('loading')) await new Promise((r) => setTimeout(r, 500));
     await llm.loading?.catch(() => {});
     const sel = $('modelSelect'); sel.replaceChildren();
     for (const c of CANDIDATES) {
       const id = modelIdFor(c.base, gpu.f16 !== false);
       if (!id) continue;
       const rec = modelRecord(id);
-      const cached = await isCached(id).catch(() => false);
+      const cached = !POP && await isCached(id).catch(() => false);
       const heavy = lowMem && rec.vram_required_MB > 1100;
       const o = el('option', null, `${cached ? '✓ ' : ''}${c.label} — ${heavy ? 'may run out of memory on this iPad' : c.note} (${Math.round(rec.vram_required_MB)} MB @4k)`);
       o.value = id; sel.append(o);
@@ -467,7 +477,7 @@ function watchVisibility() {
     if (!(llm.ready || llm.loading)) return;
     if (!POP && (!llm.ready || busy || llm.busy || llm.loading)) return;   // the tab never cuts off an answer or a load
     releasedModel = llm.lastLoad?.id || settings.modelId;
-    llm.release();
+    llm.release(); if (POP) popHold(false);
     diag('release', { why });
     $('modelDot').className = 'dot'; $('modelLabel').textContent = POP ? 'AI paused' : 'AI paused (tab in background)';
   };
@@ -489,8 +499,53 @@ async function initNativeModel() {
   if (st.hasModel) loadModel('native');
 }
 
+// One AI at a time across pop-ups: pressing ⌘⇧Space again quickly can start a new pop-up while the last one still holds
+// (or is loading) its copy — two copies at once got the Safari page underneath killed (iPad memory report, 2026-12-07).
+// A new pop-up asks on a BroadcastChannel whether another one holds an AI and waits (up to 6 s) until none answers, and
+// until 1.5 s after the last release so the GPU memory is really given back. No timer writes to localStorage: WebKit runs
+// a site's localStorage and Cache Storage on one queue, and a once-a-second stamp slowed the AI's start from 2 s to 40 s.
+const POP_ID = Math.random().toString(36).slice(2);
+let popHolding = false;
+const popChan = POP && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pa-pop') : null;
+if (popChan) popChan.onmessage = (e) => { if (e.data?.q === 'who' && e.data.id !== POP_ID && popHolding && !document.hidden) popChan.postMessage({ a: 'held', id: POP_ID }); };
+function popHold(on) {
+  popHolding = on;
+  if (!on) try { localStorage.setItem('pa.popReleasedAt', String(Date.now())); } catch {}
+}
+async function waitForOtherPopup() {
+  const t0 = Date.now();
+  for (;;) {
+    let held = false;
+    if (popChan) {
+      const seen = (e) => { if (e.data?.a === 'held' && e.data.id !== POP_ID) held = true; };
+      popChan.addEventListener('message', seen);
+      popChan.postMessage({ q: 'who', id: POP_ID });
+      await new Promise((r) => setTimeout(r, 200));
+      popChan.removeEventListener('message', seen);
+    }
+    let sinceRelease = 1e9;
+    try { sinceRelease = Date.now() - +(localStorage.getItem('pa.popReleasedAt') || 0); } catch {}
+    if ((!held && sinceRelease >= 1500) || Date.now() - t0 > 6000) return Date.now() - t0;
+    $('loadText').textContent = 'Waiting for the last pop-up to close…';
+    if (!held) await new Promise((r) => setTimeout(r, Math.min(300, 1500 - sinceRelease)));
+  }
+}
+// The pop-up's AI is always the 0.5B (see the start-up code): decided here so every caller gets it, whatever ran first.
+const popModel = (id) => (POP && !NATIVE && gpu ? modelIdFor('Pocket-Agent-0.5B', gpu.f16 !== false) || modelIdFor('Qwen3-0.6B', gpu.f16 !== false) || id : id);
+let popWaiting = false;
 async function loadModel(id) {
+  id = popModel(id);
   if (!id) return;
+  if (POP && !NATIVE) {
+    if (popWaiting) return;   // another call is already waiting to load
+    $('modelDot').className = 'dot loading'; $('loadProgress').hidden = false;
+    popWaiting = true;
+    const waited = await waitForOtherPopup().finally(() => { popWaiting = false; });
+    if (waited > 400) diag('pop-wait', { ms: waited });
+    if (document.hidden) { $('modelDot').className = 'dot'; $('loadProgress').hidden = true; releasedModel = id; return; }   // closed while waiting
+    if (llm.ready && llm.modelId === id) return;
+    popHold(true);
+  }
   window.__paT = { ...(window.__paT || {}), loadStart: Math.round(performance.now()) };
   $('modelDot').className = 'dot loading'; $('modelLabel').textContent = 'Loading…';
   $('loadProgress').hidden = false; $('loadModelBtn').disabled = true;
@@ -534,6 +589,7 @@ async function loadModel(id) {
     try { localStorage.removeItem('pa.loadingModel'); } catch {}
     if (e?.message === 'RELEASED') { $('loadProgress').hidden = true; $('loadModelBtn').disabled = false; return; }   // let go on purpose (hidden)
     $('modelDot').className = 'dot'; $('modelLabel').textContent = 'Model not loaded';
+    if (POP) popHold(false);
     await llm.unload();
     const msg = String(e?.message || e);
     diag('load-fail', { msg: msg.slice(0, 200), step: $('loadText').textContent.slice(0, 100) });
